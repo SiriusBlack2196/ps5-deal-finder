@@ -7,6 +7,17 @@ import { Thumb } from '../lib/thumbs.jsx';
 import BestDeals from './BestDeals.jsx';
 import LatestReleases from './LatestReleases.jsx';
 
+// "today at 7:30 am", "yesterday", "28 Nov"
+function checkedOn(iso) {
+  const d = new Date(iso);
+  const day = (x) => x.toLocaleDateString('en-CA');
+  const now = new Date();
+  const yest = new Date(now); yest.setDate(now.getDate() - 1);
+  if (day(d) === day(now)) return `today at ${d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`;
+  if (day(d) === day(yest)) return 'yesterday';
+  return `on ${d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}`;
+}
+
 export default function Home({ onSearch }) {
   const [popular, setPopular] = useState([]);
   const [stores, setStores] = useState([]);
@@ -46,6 +57,9 @@ export default function Home({ onSearch }) {
               ))}
               <li className="inline-flex h-8 items-center rounded-full px-3.5 text-sm text-white/60">Amazon and Flipkart coming next</li>
             </ul>
+          )}
+          {snap?.fetchedAt && (
+            <p className="mt-4 text-sm text-white/60">Prices checked {checkedOn(snap.fetchedAt)}</p>
           )}
         </div>
       </section>

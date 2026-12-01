@@ -1,0 +1,43 @@
+# Daily price refresh: fetches every store's PS5 catalogue, rebuilds client/public/snapshot.json
+# (the prices the published app searches) and commits it. A scheduled Claude task then
+# publishes that file to the claude.ai artifact.
+#
+# A store that fails keeps its last good catalogue; build-snapshot.js leaves out any store
+# whose catalogue is more than 3 days old, so stale prices are never shown as current.
+# Gameloot only answers Indian IPs: add a FIRECRAWL_API_KEY repo secret to fetch it via Firecrawl.
+name: Refresh prices
+on:
+  schedule:
+    - cron: '7 0 * * *'     # 05:37 IST
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/prices.yml', 'scripts/fetch-catalogs.py', 'server/scripts/build-snapshot.js', 'server/src/adapters/dacby.js']
+permissions:
+  contents: write
+concurrency: { group: prices, cancel-in-progress: false }
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Fetch store catalogues
+        env:
+          FIRECRAWL_API_KEY: ${{ secrets.FIRECRAWL_API_KEY }}
+        run: python3 scripts/fetch-catalogs.py
+      - name: Crawl DACBY
+        env:
+          BOT_CONTACT: https://github.com/SiriusBlack2196/ps5-deal-finder
+        run: cd server && node --no-warnings scripts/crawl-dacby.js ../catalog/dacby/dacby.json 2>&1 | tail -5 || echo "DACBY crawl failed; keeping the previous catalogue"
+      - name: Build snapshot
+        run: cd server && node --no-warnings scripts/build-snapshot.js ../catalog ../client/public/snapshot.json
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add catalog client/public/snapshot.json
+          summary=$(node -e "const s=require('./client/public/snapshot.json');console.log(s.stores.map(x=>x.id+':'+(x.status==='ok'?x.count:'stale')).join(' '))")
+          git diff --cached --quiet || git commit -m "Prices $(date -u +%F): $summary"
+          git pull --rebase -q && git push

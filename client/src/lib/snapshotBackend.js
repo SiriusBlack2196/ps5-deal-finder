@@ -1,7 +1,8 @@
-// Snapshot backend: searches bundled store catalogues in the browser using the
-// exact matching/classification code the server uses.
-
-import snapshot from '../snapshot/snapshot.json';
+// Snapshot backend: searches store catalogues in the browser using the exact
+// matching/classification code the server uses.
+//
+// The prices live in snapshot.json, published next to the page (not bundled), so the
+// daily refresh only has to replace that one file. `ready` resolves once it's loaded.
 import { prepareQuery } from '@matching/match.js';
 import { processListings, classifyListing } from '@matching/pipeline.js';
 import { topDeals } from '@matching/deals.js';
@@ -10,10 +11,19 @@ import releaseDates from '../../../ratings/dates.json';
 import { tokenize } from '@matching/normalize.js';
 import { POPULAR } from '../../../server/src/catalog.js';
 
-const stores = snapshot.stores.map(({ id, name }) => ({ id, name }));
-const byStoreRaw = Object.groupBy
-  ? Object.groupBy(snapshot.listings, (l) => l.store)
-  : snapshot.listings.reduce((acc, l) => ((acc[l.store] ||= []).push(l), acc), {});
+let snapshot = { fetchedAt: null, stores: [], titles: [], listings: [] };
+let stores = [];
+let byStoreRaw = {};
+let titleIndex = [];
+
+export const ready = fetch('snapshot.json', { cache: 'no-cache' })
+  .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`snapshot.json ${r.status}`))))
+  .then((s) => {
+    snapshot = s;
+    stores = s.stores.map(({ id, name }) => ({ id, name }));
+    byStoreRaw = s.listings.reduce((acc, l) => ((acc[l.store] ||= []).push(l), acc), {});
+    titleIndex = s.titles.map((t) => ({ display: t, key: tokenize(t).join(' ') })).filter((t) => t.key);
+  });
 
 export function info() {
   return { fetchedAt: snapshot.fetchedAt, stores: snapshot.stores };
@@ -41,8 +51,6 @@ export function search(query) {
 export function getPopular() {
   return POPULAR.filter((t) => Object.values(search(t).byStore).some((b) => b.listings.some((l) => l.matchType === 'exact')));
 }
-
-const titleIndex = snapshot.titles.map((t) => ({ display: t, key: tokenize(t).join(' ') })).filter((t) => t.key);
 
 export function suggest(q) {
   const qt = tokenize(q);

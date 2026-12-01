@@ -54,48 +54,75 @@ const num = (v) => {
 
 /** Maps one product page to raw listings (one per variant with its own price). */
 export function parseDacbyProduct(html, pageUrl, fetchedAt) {
+  // Two page formats: a single schema.org Product with one offer (until Nov 2026), or a
+  // ProductGroup whose hasVariant lists one Product per variant (regular, scratched,
+  // steelbook...), each with its own price, stock and condition.
   let product = null;
   for (const m of html.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)) {
     try {
       const j = JSON.parse(m[1]);
       const items = Array.isArray(j) ? j : j['@graph'] || [j];
-      product = items.find((x) => x && x['@type'] === 'Product') || product;
+      product = items.find((x) => x && x['@type'] === 'ProductGroup')
+        || (product?.['@type'] === 'ProductGroup' ? product : null)
+        || items.find((x) => x && x['@type'] === 'Product')
+        || product;
     } catch { /* not every block is valid JSON */ }
   }
   if (!product?.name) return [];
-  const offer = Array.isArray(product.offers) ? product.offers[0] : product.offers || {};
-  const price = num(offer.price);
-  if (!price) return [];
 
-  const availability = String(offer.availability || '');
-  const condition = String(offer.itemCondition || '');
-  const preorder = /\/pre-orders\//.test(pageUrl) || /PreOrder/i.test(availability);
+  const group = product['@type'] === 'ProductGroup';
+  const offerOf = (p) => (Array.isArray(p.offers) ? p.offers[0] : p.offers) || {};
   const mrp = num(html.match(/<strong>MRP:<\/strong>\s*₹?\s*([\d,]+)/)?.[1]);
-  const imageUrl = [].concat(product.image || [])[0] || null;
-  const base = {
+  const shared = {
     store: 'dacby',
     title: cleanDacbyTitle(product.name),
-    mrp: mrp && mrp > price ? mrp : null,
-    shipping: Number(offer.shippingDetails?.shippingRate?.value) === 0 ? 0 : null,
-    inStock: /InStock|PreOrder|LimitedAvailability/i.test(availability),
-    preorder,
-    url: offer.url || pageUrl,
-    imageUrl,
+    imageUrl: [].concat(product.image || [])[0] || null,
     fetchedAt,
     hints: ['PS5', 'Games', product.category].filter(Boolean),
-    conditionHint: /NewCondition/i.test(condition) ? 'new' : /UsedCondition|Refurbished/i.test(condition) ? 'preowned' : (preorder ? 'new' : 'preowned'),
+  };
+  const toListing = (p, variantTitle) => {
+    const offer = offerOf(p);
+    const price = num(offer.price);
+    if (!price) return null;
+    const availability = String(offer.availability || '');
+    const condition = String(offer.itemCondition || '');
+    const preorder = /\/pre-orders\//.test(pageUrl) || /PreOrder/i.test(availability);
+    const ship = offer.shippingDetails || offerOf(product).shippingDetails;
+    return {
+      ...shared,
+      variantTitle,
+      price,
+      mrp: mrp && mrp > price ? mrp : null,
+      shipping: ship ? (Number([].concat(ship)[0]?.shippingRate?.value) === 0 ? 0 : null) : 0, // DACBY delivers free
+      inStock: /InStock|PreOrder|LimitedAvailability/i.test(availability),
+      preorder,
+      url: offer.url || pageUrl,
+      conditionHint: /NewCondition/i.test(condition) ? 'new' : /UsedCondition|Refurbished/i.test(condition) ? 'preowned' : (preorder ? 'new' : 'preowned'),
+    };
   };
 
-  // "Available Variants": <li><strong>Variant 1:</strong> SKU: <sku> | Price: ₹5449</li>
+  if (group) {
+    const variants = [].concat(product.hasVariant || []).filter((v) => v && offerOf(v).price != null);
+    // The base SKU is the one the others extend ("x-ps5-cds" vs "x-ps5-cds-scratched").
+    const skus = variants.map((v) => String(v.sku || ''));
+    const baseSku = skus.filter(Boolean).sort((x, y) => x.length - y.length)[0] || '';
+    return variants
+      .map((v, i) => toListing(v, variants.length > 1 && skus[i] && skus[i] !== baseSku ? skuLabel(skus[i], baseSku) : undefined))
+      .filter(Boolean);
+  }
+
+  const single = toListing(product, undefined);
+  if (!single) return [];
+  // Older pages list variants only as text: "Variant 1: SKU: <sku> | Price: ₹5449".
   const variants = [...html.matchAll(/<strong>Variant \d+:<\/strong>\s*SKU:\s*([^|<]+?)\s*\|\s*Price:\s*₹?\s*([\d,]+)/g)]
     .map((m) => ({ sku: decode(m[1]).trim(), price: num(m[2]) }))
     .filter((v) => v.price);
-  if (variants.length <= 1) return [{ ...base, price }];
+  if (variants.length <= 1) return [single];
   const baseSku = String(product.sku || variants[0].sku);
   return variants.map((v) => ({
-    ...base,
+    ...single,
     price: v.price,
-    mrp: base.mrp && base.mrp > v.price ? base.mrp : null,
+    mrp: mrp && mrp > v.price ? mrp : null,
     variantTitle: v.sku === baseSku ? undefined : skuLabel(v.sku, baseSku),
   }));
 }

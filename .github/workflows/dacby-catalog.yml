@@ -6,9 +6,7 @@ name: DACBY catalogue
 on:
   push:
     paths: ['.github/workflows/dacby-catalog.yml', 'server/src/adapters/dacby.js']
-  workflow_dispatch:
-  schedule:
-    - cron: '17 */12 * * *'
+  workflow_dispatch:   # the daily run is part of prices.yml now
 permissions:
   contents: write
 jobs:

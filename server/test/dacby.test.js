@@ -60,3 +60,14 @@ test('dacby titles: condition notes dropped, edition/format notes kept', () => {
   assert.equal(cleanDacbyTitle('Mortal Kombat 11 Ultimate Edition (Includes only the base game, without DLC)'), 'Mortal Kombat 11 Ultimate Edition');
   assert.equal(cleanDacbyTitle('GTA 6 Standard Edition | PS5  (Code in Box)'), 'GTA 6 Standard Edition | PS5 (Code in Box)');
 });
+
+test('dacby product page (Dec 2026 format): ProductGroup variants, each with its own price and stock', () => {
+  const url = 'https://dacby.com/buy/ps5-cds/007-first-light-0Pp20Nrh4xtSEe6NZJad';
+  const ls = parseDacbyProduct(fx('007-first-light-group.html'), url, 'now');
+  assert.deepEqual(ls.map((l) => [l.price, l.variantTitle, l.inStock, l.conditionHint, l.mrp]), [
+    [3799, 'Scratched', false, 'preowned', 6999],
+    [4749, undefined, true, 'preowned', 6999],
+  ]);
+  assert.equal(ls[0].title, '007 First Light');
+  assert.equal(ls[1].url, url);
+});

@@ -18,9 +18,22 @@ import { detectKind, detectPlatform, isBuyback } from '../src/matching/classify.
 import { displayTitle } from '../src/matching/normalize.js';
 
 const [dir, out] = process.argv.slice(2);
-const read = (prefix) => fs.readdirSync(dir).filter((f) => f.startsWith(prefix) && f.endsWith('.json')).sort()
-  .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')));
+// <dir> is either one flat folder of page files, or the repo's catalog/ root with one
+// folder per store (catalog/<store>/*.json plus _at.txt, when that store was last fetched).
+const files = fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory()
+  ? fs.readdirSync(path.join(dir, e.name)).map((f) => path.join(dir, e.name, f))
+  : [path.join(dir, e.name)]));
+const read = (prefix) => files.filter((f) => path.basename(f).startsWith(prefix) && f.endsWith('.json')).sort()
+  .map((f) => JSON.parse(fs.readFileSync(f, 'utf8')));
 const fetchedAt = process.env.SNAPSHOT_AT || new Date().toISOString();
+const STORE_DIRS = { consolegarage: 'consolegarage', e2z: 'e2z', gameloot: 'gameloot', gamenation: 'gamenation', cex: 'cex', gamestheshop: 'gts', dacby: 'dacby' };
+const ENV_AT = { consolegarage: 'CG_AT', e2z: 'E2Z_AT', gameloot: 'GL_AT', gamenation: 'GN_AT', cex: 'CEX_AT', gamestheshop: 'GTS_AT', dacby: 'DACBY_AT' };
+const storeAt = (id) => {
+  try { return fs.readFileSync(path.join(dir, STORE_DIRS[id], '_at.txt'), 'utf8').trim(); } catch { /* flat folder */ }
+  return process.env[ENV_AT[id]] || null;
+};
+// A store not refreshed within MAX_AGE_DAYS (default 3) is left out rather than shown with old prices.
+const MAX_AGE_MS = Number(process.env.MAX_AGE_DAYS || 3) * 86_400_000;
 const decode = (s) => String(s).replace(/&#8217;/g, '’').replace(/&#8211;/g, '–').replace(/&amp;/g, '&').replace(/&#0?39;/g, "'").replace(/&quot;/g, '"');
 
 const listings = [];
@@ -42,7 +55,7 @@ for (const page of read('cg')) {
         inStock: Boolean(v.available),
         url: `https://www.consolegarage.com/products/${p.handle}${onlyDefault ? '' : `?variant=${v.id}`}`,
         imageUrl: p.images?.[0]?.src || null,
-        fetchedAt,
+        fetchedAt: storeAt('consolegarage') || fetchedAt,
         hints,
       });
     }
@@ -51,7 +64,7 @@ for (const page of read('cg')) {
 
 // WooCommerce Store API stores: E2Z (prices in paise) and Gameloot (rupees).
 // wooPrice() reads currency_minor_unit, so both map the same way.
-for (const [prefix, store, at] of [['e2z', 'e2z', fetchedAt], ['gl', 'gameloot', process.env.GL_AT || fetchedAt]]) {
+for (const [prefix, store, at] of [['e2z', 'e2z', storeAt('e2z') || fetchedAt], ['gl', 'gameloot', storeAt('gameloot') || fetchedAt]]) {
   for (const page of read(prefix)) {
     for (const p of page) {
       const cats = (p.categories || []).map((c) => decode(c.name));
@@ -76,14 +89,14 @@ for (const [prefix, store, at] of [['e2z', 'e2z', fetchedAt], ['gl', 'gameloot',
 // Game Nation (games API: rupees; UsageType New/Used)
 for (const page of read('gn')) {
   for (const p of page.Products || []) {
-    if (p.FullName && p.Price > 0) listings.push(mapGameNationProduct(p, process.env.GN_AT || fetchedAt));
+    if (p.FullName && p.Price > 0) listings.push(mapGameNationProduct(p, storeAt('gamenation') || fetchedAt));
   }
 }
 
 // CeX India (Algolia search hits; pre-owned, bought in store)
 for (const page of read('cex')) {
   for (const h of page) {
-    if (h.categoryName === CEX_PS5_CATEGORY && h.sellPrice > 0) listings.push(mapCexHit(h, process.env.CEX_AT || fetchedAt));
+    if (h.categoryName === CEX_PS5_CATEGORY && h.sellPrice > 0) listings.push(mapCexHit(h, storeAt('cex') || fetchedAt));
   }
 }
 
@@ -91,13 +104,14 @@ for (const page of read('cex')) {
 for (const page of read('gts')) {
   if (!Array.isArray(page)) continue;   // skip sample/debug files
   for (const p of page) {
-    if (!p.is_digital && p.platform?.name === 'PS5' && (p.sale_price ?? p.regular_price) > 0) listings.push(mapGtsProduct(p, process.env.GTS_AT || fetchedAt));
+    if (!p.is_digital && p.platform?.name === 'PS5' && (p.sale_price ?? p.regular_price) > 0) listings.push(mapGtsProduct(p, storeAt('gamestheshop') || fetchedAt));
   }
 }
 
+let dacbyAt = null;
 // DACBY (crawled catalogue index: { at, listings: RawListing[] }, see adapters/dacby.js)
 for (const idx of read('dacby')) {
-  for (const l of idx.listings || []) listings.push({ ...l, fetchedAt: l.fetchedAt || idx.at || fetchedAt });
+  for (const l of idx.listings || []) listings.push({ ...l, fetchedAt: l.fetchedAt || idx.at || fetchedAt }); dacbyAt ??= idx.at;
 }
 
 // Query-independent pre-filter to keep the page small; matching happens in the browser.
@@ -109,20 +123,33 @@ const kept = listings.filter((l) => {
 // Trim hints to what classification needs.
 for (const l of kept) l.hints = (l.hints || []).filter((h) => /ps\s?[45]|playstation|game|pre-?owned/i.test(h)).slice(0, 4);
 
-const titles = [...new Set(kept.map((l) => displayTitle(l.title)))].sort();
+// Which stores are fresh enough to show. A stale store's listings are dropped and the store
+// is reported as "couldn't be checked", so old prices are never shown as current.
+const NAMES = { gameloot: 'Gameloot', consolegarage: 'Console Garage', gamenation: 'Game Nation', e2z: 'E2Z', cex: 'CeX', gamestheshop: 'Games The Shop', dacby: 'DACBY' };
+const now = Date.now();
+const stores = Object.entries(NAMES).map(([id, name]) => {
+  const at = id === 'dacby' ? (storeAt('dacby') || dacbyAt) : storeAt(id);
+  const count = kept.filter((l) => l.store === id).length;
+  if (!count) return { id, name, status: 'error', reason: 'No listings in the latest check', at, count: 0 };
+  if (!at) return { id, name, status: 'error', reason: 'Prices not checked recently', at: null, count: 0 };
+  if (now - Date.parse(at) > MAX_AGE_MS) {
+    const day = new Date(at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' });
+    return { id, name, status: 'error', reason: `Prices not updated since ${day}`, at, count: 0 };
+  }
+  return { id, name, status: 'ok', at, count };
+});
+const okIds = new Set(stores.filter((s) => s.status === 'ok').map((s) => s.id));
+const shown = kept.filter((l) => okIds.has(l.store));
+for (const s of stores) if (s.status !== 'ok') console.warn(`${s.name}: left out (${s.reason})`);
+
+const titles = [...new Set(shown.map((l) => displayTitle(l.title)))].sort();
+// The page says "Prices checked <time>": use the oldest check among the stores shown.
+const oldest = stores.filter((s) => s.status === 'ok').map((s) => s.at).sort()[0];
 const snapshot = {
-  fetchedAt,
-  stores: [
-    { id: 'gameloot', name: 'Gameloot', status: 'ok', count: kept.filter((l) => l.store === 'gameloot').length },
-    { id: 'consolegarage', name: 'Console Garage', status: 'ok', count: kept.filter((l) => l.store === 'consolegarage').length },
-    { id: 'gamenation', name: 'Game Nation', status: 'ok', count: kept.filter((l) => l.store === 'gamenation').length },
-    { id: 'e2z', name: 'E2Z', status: 'ok', count: kept.filter((l) => l.store === 'e2z').length },
-    { id: 'cex', name: 'CeX', status: 'ok', count: kept.filter((l) => l.store === 'cex').length },
-    { id: 'gamestheshop', name: 'Games The Shop', status: 'ok', count: kept.filter((l) => l.store === 'gamestheshop').length },
-    { id: 'dacby', name: 'DACBY', status: 'ok', count: kept.filter((l) => l.store === 'dacby').length },
-  ],
+  fetchedAt: process.env.SNAPSHOT_AT || oldest || fetchedAt,
+  stores,
   titles,
-  listings: kept,
+  listings: shown,
 };
 fs.writeFileSync(out, JSON.stringify(snapshot));
 console.log(`listings: ${listings.length} raw -> ${kept.length} PS5 games; titles: ${titles.length}; ${(fs.statSync(out).size / 1024).toFixed(0)} KB`);

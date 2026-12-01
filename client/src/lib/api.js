@@ -9,7 +9,7 @@ import { useSearchStream } from './useSearchStream.js';
 export const SNAPSHOT = import.meta.env.VITE_SNAPSHOT === '1';
 
 let snapMod = null;
-const loadSnapshot = () => (snapMod ??= import('./snapshotBackend.js'));
+const loadSnapshot = () => (snapMod ??= import('./snapshotBackend.js').then(async (m) => { await m.ready; return m; }));
 
 export async function getStores() {
   if (SNAPSHOT) return (await loadSnapshot()).getStores();
