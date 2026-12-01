@@ -40,4 +40,4 @@ jobs:
           git add catalog client/public/snapshot.json
           summary=$(node -e "const s=require('./client/public/snapshot.json');console.log(s.stores.map(x=>x.id+':'+(x.status==='ok'?x.count:'stale')).join(' '))")
           git diff --cached --quiet || git commit -m "Prices $(date -u +%F): $summary"
-          git pull --rebase -q && git push
+          git pull --rebase -X theirs -q && git push   # theirs = this run's fresh files

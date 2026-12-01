@@ -122,6 +122,10 @@ STORES = {
 }
 
 
+# Folder under catalog/ for each store (Games The Shop has always lived in catalog/gts).
+DIRS = {'gamestheshop': 'gts'}
+
+
 def main(names):
     failed = []
     for name in names:
@@ -129,7 +133,7 @@ def main(names):
         try:
             n = STORES[name](tmp)
             if not n: raise RuntimeError('no products returned')
-            dest = os.path.join(ROOT, name)
+            dest = os.path.join(ROOT, DIRS.get(name, name))
             shutil.rmtree(dest, ignore_errors=True)
             shutil.copytree(tmp, dest)
             open(os.path.join(dest, '_at.txt'), 'w').write(datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ') + '\n')
